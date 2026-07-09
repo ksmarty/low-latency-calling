@@ -137,11 +137,14 @@ export function useCall() {
       clearInterval(debugIntervalRef.current)
       debugIntervalRef.current = null
     }
-    pcRef.current?.getSenders().forEach((s) => s.track?.stop())
+    pcRef.current?.getSenders().forEach((s) => {
+      s.track?.stop()
+      s.replaceTrack(null)
+    })
     pcRef.current?.close()
     pcRef.current = null
-    localStreamRef.current?.getTracks().forEach((t) => t.stop())
-    localStreamRef.current = null
+    // Keep the local mic stream alive between calls to avoid re-prompting
+    // for microphone permission on iOS Safari (permissions reset after track.stop()).
     pendingCandidatesRef.current = []
     incomingOfferRef.current = null
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
@@ -216,16 +219,20 @@ export function useCall() {
         }
       }, 12000)
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: !lowLatencyAudio,
-          noiseSuppression: !lowLatencyAudio,
-          autoGainControl: !lowLatencyAudio,
-        },
-        video: false,
-      })
-      localStreamRef.current = stream
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream))
+      // Reuse existing mic stream if tracks are still live (avoids re-prompting on iOS).
+      let stream = localStreamRef.current
+      if (!stream || stream.getTracks().some((t) => t.readyState === "ended")) {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: !lowLatencyAudio,
+            noiseSuppression: !lowLatencyAudio,
+            autoGainControl: !lowLatencyAudio,
+          },
+          video: false,
+        })
+        localStreamRef.current = stream
+      }
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream!))
 
       pc.ontrack = (event) => {
         if (remoteAudioRef.current) {
@@ -443,6 +450,21 @@ export function useCall() {
   useEffect(() => {
     getIceServers()
   }, [getIceServers])
+
+  // Stop the mic stream when the user actually leaves the page.
+  useEffect(() => {
+    const handleUnload = () => {
+      localStreamRef.current?.getTracks().forEach((t) => t.stop())
+      localStreamRef.current = null
+    }
+    window.addEventListener("beforeunload", handleUnload)
+    return () => {
+      window.removeEventListener("beforeunload", handleUnload)
+      // Also stop on unmount (component teardown).
+      localStreamRef.current?.getTracks().forEach((t) => t.stop())
+      localStreamRef.current = null
+    }
+  }, [])
 
   // Call duration timer.
   useEffect(() => {
