@@ -39,6 +39,18 @@ function loadName() {
   return localStorage.getItem("call.name") || "iPhone"
 }
 
+function loadLowLatencyAudio() {
+  if (typeof window === "undefined") return false
+  return localStorage.getItem("call.lowLatencyAudio") === "true"
+}
+
+export type LatencyStats = {
+  rtt: number | null
+  jitter: number | null
+  packetsLost: number
+  bytesReceived: number
+}
+
 export function useCall() {
   const [deviceId] = useState(loadDeviceId)
   const [name, setName] = useState(loadName)
@@ -50,6 +62,14 @@ export function useCall() {
   const [callSeconds, setCallSeconds] = useState(0)
   // null = unknown (not fetched yet), false = no relay configured (hotspot/cellular will fail)
   const [hasTurn, setHasTurn] = useState<boolean | null>(null)
+  const [debugMode, setDebugMode] = useState(false)
+  const [latencyStats, setLatencyStats] = useState<LatencyStats>({
+    rtt: null,
+    jitter: null,
+    packetsLost: 0,
+    bytesReceived: 0,
+  })
+  const [lowLatencyAudio, setLowLatencyAudio] = useState(loadLowLatencyAudio)
 
   const pcRef = useRef<RTCPeerConnection | null>(null)
   const localStreamRef = useRef<MediaStream | null>(null)
@@ -62,6 +82,7 @@ export function useCall() {
   const incomingOfferRef = useRef<{ from: string; sdp: RTCSessionDescriptionInit } | null>(null)
   const peerRef = useRef<Peer | null>(null)
   const statusRef = useRef<CallStatus>("idle")
+  const debugIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   useEffect(() => {
     peerRef.current = peer
@@ -102,6 +123,10 @@ export function useCall() {
       clearTimeout(connectTimerRef.current)
       connectTimerRef.current = null
     }
+    if (debugIntervalRef.current) {
+      clearInterval(debugIntervalRef.current)
+      debugIntervalRef.current = null
+    }
     pcRef.current?.getSenders().forEach((s) => s.track?.stop())
     pcRef.current?.close()
     pcRef.current = null
@@ -112,7 +137,20 @@ export function useCall() {
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null
     setConnectionType(null)
     setMuted(false)
+    setLatencyStats({ rtt: null, jitter: null, packetsLost: 0, bytesReceived: 0 })
     setStatus(next)
+  }, [])
+
+  const toggleDebug = useCallback(() => setDebugMode((d) => !d), [])
+
+  const toggleLowLatencyAudio = useCallback(() => {
+    setLowLatencyAudio((prev) => {
+      const next = !prev
+      if (typeof window !== "undefined") {
+        localStorage.setItem("call.lowLatencyAudio", String(next))
+      }
+      return next
+    })
   }, [])
 
   // Detect whether the negotiated path is direct (host/srflx) or via TURN relay.
@@ -148,7 +186,10 @@ export function useCall() {
   const createPeerConnection = useCallback(
     async (remoteId: string) => {
       const iceServers = await getIceServers()
-      const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 })
+      const pc = new RTCPeerConnection({
+        iceServers,
+        iceCandidatePoolSize: 0,
+      })
       pcRef.current = pc
 
       // Fail fast with a useful message if the connection never establishes.
@@ -163,13 +204,13 @@ export function useCall() {
           )
           cleanup("idle")
         }
-      }, 18000)
+      }, 12000)
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          echoCancellation: !lowLatencyAudio,
+          noiseSuppression: !lowLatencyAudio,
+          autoGainControl: !lowLatencyAudio,
         },
         video: false,
       })
@@ -221,7 +262,7 @@ export function useCall() {
 
       return pc
     },
-    [getIceServers, send, deviceId, detectConnectionType, cleanup],
+    [getIceServers, send, deviceId, detectConnectionType, cleanup, lowLatencyAudio],
   )
 
   const flushCandidates = useCallback(async () => {
@@ -379,7 +420,7 @@ export function useCall() {
     heartbeat()
     poll()
     const hbInterval = setInterval(heartbeat, 5000)
-    const pollInterval = setInterval(poll, 900)
+    const pollInterval = setInterval(poll, 500)
 
     return () => {
       active = false
@@ -403,6 +444,61 @@ export function useCall() {
     return () => clearInterval(t)
   }, [status])
 
+  // Debug latency polling — extracts RTT, jitter, and packet loss from getStats().
+  useEffect(() => {
+    if (debugIntervalRef.current) {
+      clearInterval(debugIntervalRef.current)
+      debugIntervalRef.current = null
+    }
+    if (!debugMode || status !== "connected") return
+
+    const pollStats = async () => {
+      const pc = pcRef.current
+      if (!pc) return
+      try {
+        const stats = await pc.getStats()
+        let selectedPairId: string | null = null
+        stats.forEach((report) => {
+          if (report.type === "transport" && report.selectedCandidatePairId) {
+            selectedPairId = report.selectedCandidatePairId
+          }
+        })
+        stats.forEach((report) => {
+          if (
+            report.type === "candidate-pair" &&
+            (report.id === selectedPairId || (report.selected && !selectedPairId))
+          ) {
+            setLatencyStats((prev) => ({
+              ...prev,
+              rtt: report.currentRoundTripTime != null ? Math.round(report.currentRoundTripTime * 1000) : null,
+            }))
+          }
+        })
+        stats.forEach((report) => {
+          if (report.type === "inbound-rtp" && report.kind === "audio") {
+            setLatencyStats((prev) => ({
+              ...prev,
+              jitter: report.jitter != null ? Math.round(report.jitter * 1000 * 10) / 10 : null,
+              packetsLost: report.packetsLost ?? 0,
+              bytesReceived: report.bytesReceived ?? 0,
+            }))
+          }
+        })
+      } catch {
+        // stats not critical
+      }
+    }
+
+    pollStats()
+    debugIntervalRef.current = setInterval(pollStats, 1500)
+    return () => {
+      if (debugIntervalRef.current) {
+        clearInterval(debugIntervalRef.current)
+        debugIntervalRef.current = null
+      }
+    }
+  }, [debugMode, status])
+
   // Reset "ended" back to idle after a moment.
   useEffect(() => {
     if (status !== "ended") return
@@ -422,6 +518,11 @@ export function useCall() {
     error,
     callSeconds,
     remoteAudioRef,
+    debugMode,
+    latencyStats,
+    toggleDebug,
+    lowLatencyAudio,
+    toggleLowLatencyAudio,
     startCall,
     acceptCall,
     declineCall,

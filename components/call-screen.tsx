@@ -1,7 +1,7 @@
 "use client"
 
 import { useCall } from "@/hooks/use-call"
-import { Phone, PhoneOff, Mic, MicOff, ShieldCheck, Radio, Pencil, Check, AlertTriangle } from "lucide-react"
+import { Phone, PhoneOff, Mic, MicOff, ShieldCheck, Radio, Pencil, Check, AlertTriangle, Bug, Zap } from "lucide-react"
 import { useState } from "react"
 
 function formatDuration(total: number) {
@@ -51,6 +51,11 @@ export function CallScreen() {
     error,
     callSeconds,
     remoteAudioRef,
+    debugMode,
+    latencyStats,
+    toggleDebug,
+    lowLatencyAudio,
+    toggleLowLatencyAudio,
   } = call
 
   const peerName = peer?.name ?? "the other iPhone"
@@ -112,6 +117,23 @@ export function CallScreen() {
             <Pencil className="h-3.5 w-3.5" />
           </button>
         )}
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={toggleDebug}
+            aria-label="Toggle debug overlay"
+            className={`rounded-md p-1.5 transition-colors ${debugMode ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}
+          >
+            <Bug className="h-4 w-4" />
+          </button>
+          <button
+            onClick={toggleLowLatencyAudio}
+            aria-label="Toggle low-latency audio"
+            className={`rounded-md p-1.5 transition-colors ${lowLatencyAudio ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}
+          >
+            <Zap className="h-4 w-4" />
+          </button>
+        </div>
       </header>
 
       {/* Center: peer avatar + status */}
@@ -145,6 +167,46 @@ export function CallScreen() {
             ) : (
               <>Establishing route…</>
             )}
+          </div>
+        )}
+
+        {status === "connected" && lowLatencyAudio && (
+          <div className="flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 text-xs text-accent-foreground">
+            <Zap className="h-3 w-3" />
+            Low Latency
+          </div>
+        )}
+
+        {status === "connected" && debugMode && (
+          <div className="flex gap-4 rounded-lg bg-secondary/80 px-3 py-2 font-mono text-xs text-secondary-foreground backdrop-blur-sm">
+            <span>
+              RTT{" "}
+              <span
+                className={
+                  latencyStats.rtt == null
+                    ? "text-muted-foreground"
+                    : latencyStats.rtt < 50
+                      ? "text-call"
+                      : latencyStats.rtt < 150
+                        ? "text-yellow-500"
+                        : "text-destructive"
+                }
+              >
+                {latencyStats.rtt != null ? `${latencyStats.rtt}ms` : "—"}
+              </span>
+            </span>
+            <span>
+              Jitter{" "}
+              <span className={latencyStats.jitter != null ? "text-foreground" : "text-muted-foreground"}>
+                {latencyStats.jitter != null ? `${latencyStats.jitter}ms` : "—"}
+              </span>
+            </span>
+            <span>
+              Lost{" "}
+              <span className={latencyStats.packetsLost > 0 ? "text-destructive" : "text-foreground"}>
+                {latencyStats.packetsLost}
+              </span>
+            </span>
           </div>
         )}
 
