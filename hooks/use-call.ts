@@ -44,6 +44,16 @@ function loadLowLatencyAudio() {
   return localStorage.getItem("call.lowLatencyAudio") === "true"
 }
 
+function formatMicError(e: unknown): string {
+  if (!(e instanceof Error)) return "Could not access microphone"
+  if (e.name === "NotAllowedError" || e.name === "PermissionDeniedError") {
+    return "Microphone permission denied. On macOS, go to System Settings > Privacy & Security > Microphone and allow this browser."
+  }
+  if (e.name === "NotFoundError") return "No microphone found. Connect a microphone and try again."
+  if (e.name === "NotReadableError") return "Microphone is in use by another app."
+  return e.message || "Could not access microphone"
+}
+
 export type LatencyStats = {
   rtt: number | null
   jitter: number | null
@@ -288,7 +298,7 @@ export function useCall() {
       await pc.setLocalDescription(offer)
       await send(target.id, { type: "offer", from: deviceId, sdp: offer })
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not access microphone")
+      setError(formatMicError(e))
       cleanup("idle")
     }
   }, [createPeerConnection, send, deviceId, cleanup])
@@ -307,7 +317,7 @@ export function useCall() {
       await send(incoming.from, { type: "answer", from: deviceId, sdp: answer })
       incomingOfferRef.current = null
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not access microphone")
+      setError(formatMicError(e))
       cleanup("idle")
     }
   }, [createPeerConnection, flushCandidates, send, deviceId, cleanup])
